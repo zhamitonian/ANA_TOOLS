@@ -1,0 +1,109 @@
+import unittest
+import tempfile
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import basf2 as b2
+from ROOT import Belle2
+from STEERING_TOOLS import BelleAnalysisBase
+from STEERING_TOOLS.BelleAnalysisBase import _RequireFixMdstResult
+
+
+class BelleInputTests(unittest.TestCase):
+    def test_belle1_local_glob_expands_in_sorted_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [Path(directory) / "e9.mdst", Path(directory) / "e7.mdst"]
+            for path in paths:
+                path.touch()
+            with patch("b2biiConversion.convertBelleMdstToBelleIIMdst") as convert:
+                tools = BelleAnalysisBase("belle1", "sMC")
+                tools.setup_IO(Mock(), input_file=str(Path(directory) / "e*.mdst"))
+                self.assertEqual(convert.call_args.args[0], sorted(map(str, paths)))
+
+    def test_belle1_unmatched_glob_fails_before_conversion(self):
+        with tempfile.TemporaryDirectory() as directory, patch(
+            "b2biiConversion.convertBelleMdstToBelleIIMdst"
+        ) as convert:
+            tools = BelleAnalysisBase("belle1", "sMC")
+            with self.assertRaisesRegex(FileNotFoundError, "No Belle I input files match"):
+                tools.setup_IO(Mock(), input_file=str(Path(directory) / "*.mdst"))
+            convert.assert_not_called()
+            self.assertFalse(tools.has_initialized_conversion)
+
+    def test_belle1_rejects_nonfile_glob_match(self):
+        with tempfile.TemporaryDirectory() as directory, patch(
+            "b2biiConversion.convertBelleMdstToBelleIIMdst"
+        ) as convert:
+            (Path(directory) / "not_a_file.mdst").mkdir()
+            tools = BelleAnalysisBase("belle1", "sMC")
+            with self.assertRaisesRegex(ValueError, "not a file"):
+                tools.setup_IO(Mock(), input_file=str(Path(directory) / "*.mdst"))
+            convert.assert_not_called()
+
+    def test_belle1_non_glob_and_url_are_unchanged(self):
+        for value in ("input.mdst", "https://example.test/mdst?ex=55", ["a.mdst", "b.mdst"]):
+            with self.subTest(value=value), patch(
+                "b2biiConversion.convertBelleMdstToBelleIIMdst"
+            ) as convert:
+                tools = BelleAnalysisBase("belle1", "sMC")
+                tools.setup_IO(Mock(), input_file=value)
+                self.assertEqual(convert.call_args.args[0], value)
+
+    def test_belle2_pattern_is_unchanged(self):
+        with patch("STEERING_TOOLS.BelleAnalysisBase.ma.inputMdst") as input_mdst:
+            tools = BelleAnalysisBase("belle2", "sMC")
+            tools.setup_IO(Mock(), input_file="*.root")
+            self.assertEqual(input_mdst.call_args.kwargs["filename"], "*.root")
+
+    def test_deferred_skim_is_opt_in_for_belle1_signal(self):
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), patch(
+                "b2biiConversion.convertBelleMdstToBelleIIMdst"
+            ) as convert:
+                tools = BelleAnalysisBase("belle1", "sMC")
+                path = Mock()
+                tools.setup_IO(path, input_file="input.mdst",
+                               preserve_pre_skim_truth=enabled)
+                self.assertEqual(convert.call_args.kwargs["applySkim"], not enabled)
+                self.assertEqual(convert.call_args.kwargs["saveResultExtraInfo"], enabled)
+
+    def test_deferred_skim_rejects_other_modes_and_late_configuration(self):
+        for version, mode in (("belle1", "data"), ("belle1", "gMC"),
+                              ("belle2", "sMC")):
+            with self.subTest(version=version, mode=mode):
+                tools = BelleAnalysisBase(version, mode)
+                with self.assertRaises(ValueError):
+                    tools.setup_IO(Mock(), preserve_pre_skim_truth=True)
+        tools = BelleAnalysisBase("belle1", "sMC")
+        tools.has_initialized_conversion = True
+        with self.assertRaises(RuntimeError):
+            tools.setup_IO(Mock(), preserve_pre_skim_truth=True)
+
+    def test_deferred_skim_checks_and_filters_the_saved_decision(self):
+        tools = BelleAnalysisBase("belle1", "sMC")
+        path = Mock()
+        with patch("STEERING_TOOLS.BelleAnalysisBase.ma.applyEventCuts") as cut:
+            tools.apply_belle1_fix_mdst_skim(path)
+        path.add_module.assert_called_once()
+        cut.assert_called_once_with("eventExtraInfo(FixMdstResult) > 0", path=path)
+
+    def test_missing_fix_mdst_result_fails_explicitly(self):
+        for valid, present in ((False, False), (True, False), (True, True)):
+            with self.subTest(valid=valid, present=present):
+                info = Mock()
+                info.isValid.return_value = valid
+                info.hasExtraInfo.return_value = present
+                with patch.object(Belle2, "PyStoreObj", return_value=info), patch.object(
+                    b2, "B2FATAL", side_effect=RuntimeError("missing")
+                ) as fatal:
+                    if valid and present:
+                        _RequireFixMdstResult().event()
+                        fatal.assert_not_called()
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            _RequireFixMdstResult().event()
+                        fatal.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,7 +6,7 @@
 # Handles differences between Belle I and Belle II
 ###################################################
 
-## version 3.2.1
+## version 3.2.2
 ## author: wangz
 ## date: 2026-11-23
 
@@ -16,6 +16,7 @@ import modularAnalysis as ma
 import variables.utils as vu
 import variables.collections as vc
 import csv
+import glob
 import os
 import sys
 from variables import variables as var
@@ -92,7 +93,7 @@ class BelleAnalysisBase:
         Accepts up to four positional arguments in order:
             mode    : Analysis mode (data, sMC, gMC) -- optional
             version : Belle version (belle1, belle2) -- optional
-            input   : input filename (optional)
+            input   : input filename, or a quoted Belle I file pattern (optional)
             output  : output filename (optional)
 
         Missing values are left as the current object defaults.
@@ -105,7 +106,7 @@ class BelleAnalysisBase:
         parser = argparse.ArgumentParser(add_help=True)
         parser.add_argument('mode', nargs='?', choices=['data', 'sMC', 'gMC'], default=None, help = "Analysis mode: data, sMC, gMC")
         parser.add_argument('version', nargs='?', choices=['belle1', 'belle2'], default=None, help = "Belle version: belle1, belle2")
-        parser.add_argument('input', nargs='?', default=None, help = "Input filename")
+        parser.add_argument('input', nargs='?', default=None, help = "Input filename; Belle I supports quoted local glob patterns")
         parser.add_argument('output', nargs='?', default=None, help = "Output filename")
         parser.add_argument('--cutflow', action='store_true',
                             help="Write an event-level cutflow CSV")
@@ -221,7 +222,8 @@ class BelleAnalysisBase:
         
         Args:
             path: Analysis path to add modules to
-            input_file: Path to input file (defaults to self.input_file)
+            input_file: Path to input file (defaults to self.input_file).
+                Belle I also accepts a local glob pattern or a list of files.
             preserve_pre_skim_truth: For Belle I signal MC, defer the FixMdst
                 selection until after the truth ntuple. Call
                 apply_belle1_fix_mdst_skim before reconstruction.
@@ -243,7 +245,18 @@ class BelleAnalysisBase:
         if self.is_belle1 and not self.has_initialized_conversion:
             # Import needed modules for conversion
             from b2biiConversion import convertBelleMdstToBelleIIMdst
-            
+            if (isinstance(input_file, str)
+                    and not input_file.startswith(("http://", "https://"))
+                    and glob.has_magic(input_file)):
+                input_files = sorted(glob.glob(input_file, recursive=True))
+                if not input_files:
+                    raise FileNotFoundError(f"No Belle I input files match: {input_file}")
+                for filename in input_files:
+                    if not os.path.isfile(filename):
+                        raise ValueError(f"Belle I input is not a file: {filename}")
+                B2INFO(f"Matched {len(input_files)} Belle I input files")
+                input_file = input_files
+
             # Keep the original skim unless the caller explicitly defers it.
             convertBelleMdstToBelleIIMdst(
                 input_file, 
@@ -466,5 +479,9 @@ v3.2.0
 v3.2.1
 - 2026-11-23
 - fix belle1 truth level MC reconstruction problem
+
+v3.2.2
+- 2026-11-23
+- support local Belle I input glob patterns and reject unmatched patterns
 
 """
