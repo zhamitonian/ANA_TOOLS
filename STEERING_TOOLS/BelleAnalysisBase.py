@@ -6,9 +6,9 @@
 # Handles differences between Belle I and Belle II
 ###################################################
 
-## version 3.2.2
+## version 3.2.3
 ## author: wangz
-## date: 2026-11-23
+## date: 2026-11-24
 
 
 import basf2 as b2
@@ -43,6 +43,149 @@ class _RequireFixMdstResult(b2.Module):
         info = Belle2.PyStoreObj("EventExtraInfo")
         if not info.isValid() or not info.hasExtraInfo("FixMdstResult"):
             b2.B2FATAL("FixMdstResult is missing; cannot apply the Belle I skim")
+
+
+BELLE1_TRIGGER_VARIABLES = [
+    "belle1_trigger_valid", "belle1_trigger_format", "belle1_trigger_any_final",
+] + [
+    f"belle1_trigger_final{index}" for index in range(3)
+]
+
+
+def _belle1_trigger_values(experiment, manager):
+    """Return the Belle trigger final words and their diagnostic OR."""
+    table_format = 1 if experiment <= 27 else 3
+    count = manager.count()
+    if count > 1:
+        raise RuntimeError(f"Belle trigger summary has {count} rows; expected at most one")
+    values = {
+        "belle1_trigger_valid": int(count == 1),
+        "belle1_trigger_format": table_format,
+        "belle1_trigger_any_final": float("nan"),
+    }
+    words = []
+    if count == 1:
+        row = manager.begin().__deref__()
+        words = [getattr(row, "final")(index)
+                 for index in range(2 if table_format == 1 else 3)]
+        values["belle1_trigger_any_final"] = int(any(words))
+    for index in range(3):
+        values[f"belle1_trigger_final{index}"] = (
+            words[index] if index < len(words) else float("nan")
+        )
+    return values
+
+
+BELLE1_SKIM_VARIABLES = [
+    "belle1_evtcls_valid", "belle1_hadronic_valid",
+    "evtcls_flag4", "evtcls_hadronic_flag1", "evtcls_hadronic_flag2",
+    "evtcls_hadronic_flag10", "belle1_hadron_bj_candidate",
+    "belle1_tau_nonhadron_b_candidate",
+]
+
+
+def _belle1_evtcls_values(evtcls, evtcls2, hadronic):
+    """Convert evtcls fields without dereferencing missing Panther tables."""
+    values = {}
+    missing = []
+    rows = []
+    for name, manager in (("EVTCLS_FLAG", evtcls), ("EVTCLS_FLAG2", evtcls2),
+                          ("EVTCLS_HADRONIC_FLAG", hadronic)):
+        count = manager.count()
+        if count > 1:
+            raise RuntimeError(f"{name} has {count} rows; expected at most one")
+        if count == 0:
+            missing.append(name)
+            rows.append(None)
+        else:
+            rows.append(manager.begin().__deref__())
+    flag, flag2, had = rows
+    values["belle1_evtcls_valid"] = int(flag is not None)
+    values["belle1_hadronic_valid"] = int(had is not None)
+    for index in range(20):
+        if index in (14, 16):
+            continue
+        row = flag if index < 10 else flag2
+        values[f"evtcls_flag{index}"] = (
+            row.flag(index if index < 10 else index - 10) if row is not None else float("nan")
+        )
+    for index in (0, 1, 2, 3, 4, 5, 10):
+        values[f"evtcls_hadronic_flag{index}"] = (
+            had.hadronic_flag(index) if had is not None else float("nan")
+        )
+    values["belle1_hadron_bj_candidate"] = (
+        int(had.hadronic_flag(2) > 0 or had.hadronic_flag(10) == 10)
+        if had is not None else float("nan")
+    )
+    values["belle1_tau_nonhadron_b_candidate"] = (
+        int(flag.flag(4) != 0 and had.hadronic_flag(2) < 10)
+        if flag is not None and had is not None else float("nan")
+    )
+    return values, missing
+
+
+class _Belle1EvtclsInfo(b2.Module):
+    def initialize(self):
+        import ROOT
+        legacy_include = os.path.join(os.environ["BELLE2_EXTERNALS_DIR"], "include", "belle_legacy")
+        ROOT.gInterpreter.AddIncludePath(legacy_include)
+        if not ROOT.gInterpreter.Declare('#include "belle_legacy/tables/evtcls.h"'):
+            b2.B2FATAL("Cannot load Belle legacy evtcls table definitions")
+        self.belle = ROOT.Belle
+        self.info = ROOT.Belle2.PyStoreObj("EventExtraInfo")
+        self.info.registerInDataStore()
+
+    def event(self):
+        from ROOT import Belle2
+        metadata = Belle2.PyStoreObj("EventMetaData")
+        values, missing = _belle1_evtcls_values(
+            self.belle.Evtcls_flag_Manager.get_manager(),
+            self.belle.Evtcls_flag2_Manager.get_manager(),
+            self.belle.Evtcls_hadronic_flag_Manager.get_manager(),
+        )
+        if missing:
+            b2.B2WARNING(
+                f"Belle evtcls tables {', '.join(missing)} missing for exp/run/event "
+                f"{metadata.getExperiment()}/{metadata.getRun()}/{metadata.getEvent()}; "
+                "related skim information is unknown"
+            )
+        if not self.info.isValid():
+            self.info.create()
+        for name, value in values.items():
+            if self.info.hasExtraInfo(name):
+                b2.B2FATAL(f"EventExtraInfo already contains {name}")
+            self.info.addExtraInfo(name, value)
+
+
+class _Belle1TriggerInfo(b2.Module):
+    def initialize(self):
+        import ROOT
+        legacy_include = os.path.join(os.environ["BELLE2_EXTERNALS_DIR"], "include", "belle_legacy")
+        ROOT.gInterpreter.AddIncludePath(legacy_include)
+        if not ROOT.gInterpreter.Declare('#include "belle_legacy/tables/trg.h"'):
+            b2.B2FATAL("Cannot load Belle legacy trigger table definitions")
+        self.belle = ROOT.Belle
+        self.info = ROOT.Belle2.PyStoreObj("EventExtraInfo")
+        self.info.isRequired()
+
+    def event(self):
+        from ROOT import Belle2
+        metadata = Belle2.PyStoreObj("EventMetaData")
+        experiment = metadata.getExperiment()
+        manager_type = (self.belle.Rectrg_summary_Manager if experiment <= 27
+                        else self.belle.Rectrg_summary3_Manager)
+        values = _belle1_trigger_values(experiment, manager_type.get_manager())
+        if not values["belle1_trigger_valid"]:
+            b2.B2WARNING(
+                f"Belle trigger summary missing for exp/run/event "
+                f"{experiment}/{metadata.getRun()}/{metadata.getEvent()}; trigger decision is unknown"
+            )
+        if not self.info.isValid():
+            self.info.create()
+        for name, value in values.items():
+            if self.info.hasExtraInfo(name):
+                b2.B2FATAL(f"EventExtraInfo already contains {name}")
+            self.info.addExtraInfo(name, value)
 
 
 class BelleAnalysisBase:
@@ -97,7 +240,6 @@ class BelleAnalysisBase:
             output  : output filename (optional)
 
         Missing values are left as the current object defaults.
-
         Returns:
             Tuple (belle_version, analysis_mode, input_file_or_None, output_file_or_None)
         """
@@ -110,7 +252,6 @@ class BelleAnalysisBase:
         parser.add_argument('output', nargs='?', default=None, help = "Output filename")
         parser.add_argument('--cutflow', action='store_true',
                             help="Write an event-level cutflow CSV")
-
         args = parser.parse_args()
 
         # If user didn't provide any positional args, return defaults
@@ -216,7 +357,8 @@ class BelleAnalysisBase:
         return False
     
     def setup_IO(self, path, input_file=None, output_file=None,
-                 preserve_pre_skim_truth=False):
+                 preserve_pre_skim_truth=False, belle1_hadron_skim=True,
+                 save_belle1_skim_info=False):
         """
         Set up input handling for the appropriate Belle experiment
         
@@ -227,6 +369,9 @@ class BelleAnalysisBase:
             preserve_pre_skim_truth: For Belle I signal MC, defer the FixMdst
                 selection until after the truth ntuple. Call
                 apply_belle1_fix_mdst_skim before reconstruction.
+            belle1_hadron_skim: Enable FixMdst HadronA/B selection for Belle I.
+            save_belle1_skim_info: Safely extract Belle I evtcls and skim inputs.
+            Belle I trigger summaries are extracted safely after B2BII conversion.
             
         Returns:
             True if Belle I input was set up, False otherwise
@@ -241,6 +386,8 @@ class BelleAnalysisBase:
             raise ValueError("Pre-skim truth requires Belle I signal MC")
         if preserve_pre_skim_truth and self.has_initialized_conversion:
             raise RuntimeError("Pre-skim truth must be configured before input setup")
+        if (not belle1_hadron_skim or save_belle1_skim_info) and self.has_initialized_conversion:
+            raise RuntimeError("Belle I skim settings must be configured before input setup")
             
         if self.is_belle1 and not self.has_initialized_conversion:
             # Import needed modules for conversion
@@ -261,14 +408,18 @@ class BelleAnalysisBase:
             convertBelleMdstToBelleIIMdst(
                 input_file, 
                 enableNisKsFinder=True,
-                enableEvtcls=True, 
-                HadronA=True, 
-                HadronB=True, 
+                enableEvtcls=not save_belle1_skim_info,
+                HadronA=belle1_hadron_skim,
+                HadronB=belle1_hadron_skim,
+                enableRecTrg=False,
                 applySkim=not preserve_pre_skim_truth,
                 saveResultExtraInfo=preserve_pre_skim_truth,
                 path=path
             )
 
+            if save_belle1_skim_info:
+                path.add_module(_Belle1EvtclsInfo())
+            path.add_module(_Belle1TriggerInfo())
             self.has_initialized_conversion = True
             return True
         elif not self.has_initialized_conversion:
@@ -483,5 +634,9 @@ v3.2.1
 v3.2.2
 - 2026-11-23
 - support local Belle I input glob patterns and reject unmatched patterns
+
+v3.2.3
+- 2026-11-24
+- save Belle I trigger and skim-related branches
 
 """

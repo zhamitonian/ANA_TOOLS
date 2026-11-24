@@ -1,12 +1,16 @@
 import unittest
 import tempfile
+import math
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import basf2 as b2
 from ROOT import Belle2
 from STEERING_TOOLS import BelleAnalysisBase
-from STEERING_TOOLS.BelleAnalysisBase import _RequireFixMdstResult
+from STEERING_TOOLS.BelleAnalysisBase import (
+    _RequireFixMdstResult, _Belle1TriggerInfo, _Belle1EvtclsInfo,
+    _belle1_trigger_values, _belle1_evtcls_values,
+)
 
 
 class BelleInputTests(unittest.TestCase):
@@ -103,6 +107,160 @@ class BelleInputTests(unittest.TestCase):
                         with self.assertRaises(RuntimeError):
                             _RequireFixMdstResult().event()
                         fatal.assert_called_once()
+
+    def test_belle1_trigger_is_automatic_and_does_not_enable_unsafe_conversion(self):
+        for mode in ("data", "sMC", "gMC"):
+            with self.subTest(mode=mode), patch(
+                "b2biiConversion.convertBelleMdstToBelleIIMdst"
+            ) as convert:
+                tools = BelleAnalysisBase("belle1", mode)
+                path = Mock()
+                tools.setup_IO(path, input_file="input.mdst")
+                self.assertFalse(convert.call_args.kwargs["enableRecTrg"])
+                path.add_module.assert_called_once()
+                self.assertIsInstance(path.add_module.call_args.args[0], _Belle1TriggerInfo)
+                tools.setup_IO(path, input_file="input.mdst")
+                path.add_module.assert_called_once()
+
+    def test_belle2_does_not_add_belle1_trigger_module(self):
+        with patch("STEERING_TOOLS.BelleAnalysisBase.ma.inputMdst"):
+            tools = BelleAnalysisBase("belle2", "sMC")
+            path = Mock()
+            tools.setup_IO(path, input_file="input.root")
+            path.add_module.assert_not_called()
+
+    def test_skim_settings_disable_only_hadron_cuts_and_use_safe_evtcls(self):
+        for mode in ("data", "sMC", "gMC"):
+            with self.subTest(mode=mode), patch(
+                "b2biiConversion.convertBelleMdstToBelleIIMdst"
+            ) as convert:
+                tools = BelleAnalysisBase("belle1", mode)
+                path = Mock()
+                tools.setup_IO(path, input_file="input.mdst",
+                               preserve_pre_skim_truth=(mode == "sMC"),
+                               belle1_hadron_skim=False, save_belle1_skim_info=True)
+                options = convert.call_args.kwargs
+                self.assertFalse(options["HadronA"])
+                self.assertFalse(options["HadronB"])
+                self.assertFalse(options["enableEvtcls"])
+                self.assertEqual(options["applySkim"], mode != "sMC")
+                self.assertEqual(options["saveResultExtraInfo"], mode == "sMC")
+                self.assertIsInstance(path.add_module.call_args_list[0].args[0], _Belle1EvtclsInfo)
+                self.assertIsInstance(path.add_module.call_args_list[1].args[0], _Belle1TriggerInfo)
+
+    def test_default_skim_settings_are_unchanged(self):
+        with patch("b2biiConversion.convertBelleMdstToBelleIIMdst") as convert:
+            BelleAnalysisBase("belle1", "data").setup_IO(Mock(), input_file="input.mdst")
+            options = convert.call_args.kwargs
+            self.assertTrue(options["HadronA"])
+            self.assertTrue(options["HadronB"])
+            self.assertTrue(options["enableEvtcls"])
+
+    def test_skim_fields_and_candidate_conditions(self):
+        evtcls, evtcls2, hadronic = Mock(), Mock(), Mock()
+        for manager in (evtcls, evtcls2, hadronic):
+            manager.count.return_value = 1
+            manager.begin.return_value.__deref__ = Mock(return_value=Mock())
+        evt = evtcls.begin.return_value.__deref__.return_value
+        had = hadronic.begin.return_value.__deref__.return_value
+        evt.flag.side_effect = lambda index: 10 if index == 4 else 0
+        for had2, had10, expected_bj, expected_tau in (
+            (0, 0, 0, 1), (10, 0, 1, 0), (0, 10, 1, 1), (0, 20, 0, 1),
+        ):
+            with self.subTest(had2=had2, had10=had10):
+                had.hadronic_flag.side_effect = lambda index: {2: had2, 10: had10}.get(index, 0)
+                values, missing = _belle1_evtcls_values(evtcls, evtcls2, hadronic)
+                self.assertEqual(missing, [])
+                self.assertEqual(values["evtcls_flag4"], 10)
+                self.assertEqual(values["evtcls_hadronic_flag2"], had2)
+                self.assertEqual(values["evtcls_hadronic_flag10"], had10)
+                self.assertEqual(values["belle1_hadron_bj_candidate"], expected_bj)
+                self.assertEqual(values["belle1_tau_nonhadron_b_candidate"], expected_tau)
+
+    def test_missing_evtcls_is_unknown_and_multiple_rows_fail(self):
+        evtcls, evtcls2, hadronic = Mock(), Mock(), Mock()
+        for manager in (evtcls, evtcls2, hadronic):
+            manager.count.return_value = 0
+        values, missing = _belle1_evtcls_values(evtcls, evtcls2, hadronic)
+        self.assertEqual(len(missing), 3)
+        self.assertEqual(values["belle1_evtcls_valid"], 0)
+        self.assertEqual(values["belle1_hadronic_valid"], 0)
+        self.assertTrue(math.isnan(values["evtcls_flag4"]))
+        self.assertTrue(math.isnan(values["evtcls_hadronic_flag10"]))
+        self.assertTrue(math.isnan(values["belle1_hadron_bj_candidate"]))
+        self.assertTrue(math.isnan(values["belle1_tau_nonhadron_b_candidate"]))
+        evtcls.begin.assert_not_called()
+        hadronic.count.return_value = 2
+        with self.assertRaisesRegex(RuntimeError, "EVTCLS_HADRONIC_FLAG has 2 rows"):
+            _belle1_evtcls_values(evtcls, evtcls2, hadronic)
+
+    def test_skim_candidates_require_their_input_tables(self):
+        evtcls, evtcls2, hadronic = Mock(), Mock(), Mock()
+        evtcls.count.return_value = 0
+        evtcls2.count.return_value = 0
+        hadronic.count.return_value = 1
+        row = Mock()
+        row.hadronic_flag.side_effect = lambda index: 10 if index == 2 else 0
+        hadronic.begin.return_value.__deref__ = Mock(return_value=row)
+        values, missing = _belle1_evtcls_values(evtcls, evtcls2, hadronic)
+        self.assertIn("EVTCLS_FLAG", missing)
+        self.assertEqual(values["belle1_hadronic_valid"], 1)
+        self.assertEqual(values["belle1_hadron_bj_candidate"], 1)
+        self.assertTrue(math.isnan(values["belle1_tau_nonhadron_b_candidate"]))
+
+    def test_trigger_words_for_both_table_formats(self):
+        for experiment, words in ((27, [-1, 0x12345678]), (28, [0, -2147483648, 0x12345679])):
+            with self.subTest(experiment=experiment):
+                manager = Mock()
+                manager.count.return_value = 1
+                row = Mock()
+                manager.begin.return_value.__deref__ = Mock(return_value=row)
+                row.final.side_effect = lambda index: words[index]
+                values = _belle1_trigger_values(experiment, manager)
+                self.assertEqual(values["belle1_trigger_format"], 1 if experiment <= 27 else 3)
+                self.assertEqual(values["belle1_trigger_valid"], 1)
+                self.assertEqual(values["belle1_trigger_any_final"], 1)
+                for index, word in enumerate(words):
+                    self.assertEqual(values[f"belle1_trigger_final{index}"], word)
+                if len(words) == 2:
+                    self.assertTrue(math.isnan(values["belle1_trigger_final2"]))
+
+    def test_trigger_missing_zero_and_multiple_rows_are_distinct(self):
+        manager = Mock()
+        manager.count.return_value = 0
+        values = _belle1_trigger_values(67, manager)
+        self.assertEqual(values["belle1_trigger_valid"], 0)
+        self.assertTrue(math.isnan(values["belle1_trigger_any_final"]))
+        self.assertTrue(math.isnan(values["belle1_trigger_final0"]))
+        manager.begin.assert_not_called()
+        manager.count.return_value = 1
+        row = Mock()
+        row.final.return_value = 0
+        manager.begin.return_value.__deref__ = Mock(return_value=row)
+        self.assertEqual(_belle1_trigger_values(67, manager)["belle1_trigger_any_final"], 0)
+        manager.count.return_value = 2
+        with self.assertRaisesRegex(RuntimeError, "2 rows"):
+            _belle1_trigger_values(67, manager)
+
+    def test_missing_trigger_summary_is_logged_and_marked_unknown(self):
+        module = _Belle1TriggerInfo()
+        module.belle = Mock()
+        module.belle.Rectrg_summary3_Manager.get_manager.return_value.count.return_value = 0
+        module.info = Mock()
+        module.info.isValid.return_value = True
+        module.info.hasExtraInfo.return_value = False
+        metadata = Mock()
+        metadata.getExperiment.return_value = 67
+        metadata.getRun.return_value = 1002
+        metadata.getEvent.return_value = 42
+        with patch.object(Belle2, "PyStoreObj", return_value=metadata), patch.object(
+            b2, "B2WARNING"
+        ) as warning:
+            module.event()
+        self.assertIn("67/1002/42", warning.call_args.args[0])
+        values = dict(call.args for call in module.info.addExtraInfo.call_args_list)
+        self.assertEqual(values["belle1_trigger_valid"], 0)
+        self.assertTrue(math.isnan(values["belle1_trigger_any_final"]))
 
 
 if __name__ == "__main__":
