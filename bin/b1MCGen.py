@@ -65,7 +65,8 @@ class RunDatabaseEntry:
 class Belle1MCGen:
     """Belle1 configuration manager class, responsible for reading and managing Belle1 configuration information"""
     
-    def __init__(self, exps:List[int], dts:List[str], base_dir: str, nevents: int,lsf_q = "s", *, skip_exp19: bool = False):
+    def __init__(self, exps:List[int], dts:List[str], base_dir: str, nevents: int,lsf_q = "s", *,
+                 skip_exp19: bool = False, tsim: bool = True):
         """
         Initialize the configuration manager
         
@@ -89,6 +90,7 @@ class Belle1MCGen:
         self.total_events = nevents
         self.experiments = exps  # empty means all valid experiments
         self.skip_exp19 = skip_exp19
+        self.tsim = tsim
         self.dataset_types = dts  # empty means all dataset types
         self.process_name = ""
         self.model_file = ""
@@ -855,13 +857,15 @@ class Belle1MCGen:
             os.makedirs(os.path.dirname(gsim_input_file), exist_ok=True)
             self._create_gsim_input_file(gsim_input_file, experiment, run_number)
             self._create_gsim_basf_script(basf_script_file, experiment, run_number,
-                                          output_mdst_file + ".partial", dst_path, gsim_input_file)
+                                          output_mdst_file + ".partial", dst_path, gsim_input_file,
+                                          tsim=self.tsim)
             self._create_gsim_wrapper_script(wrapper_script_file, experiment, run_data.background_file,
                                               basf_script_file, output_mdst_file + ".partial")
             runner = os.path.join(os.path.dirname(os.path.realpath(__file__)), "b1MCGen_gsim_runner.py")
             with open(submit_script_file, "x") as f:
                 args = [runner, str(experiment), str(run_number), dst_path, output_mdst_file,
-                        gsim_input_file, basf_script_file, wrapper_script_file, input_check, output_check]
+                        gsim_input_file, basf_script_file, wrapper_script_file, input_check, output_check,
+                        str(self.tsim).lower()]
                 f.write("#!/bin/bash\nexec python3 " + " ".join(shlex.quote(arg) for arg in args) + "\n")
             os.chmod(submit_script_file, 0o755)
 
@@ -933,7 +937,7 @@ class Belle1MCGen:
             f.write("END\n")
 
 
-    def _create_gsim_basf_script(self, filename, experiment, run, output_file, input_dst, gsim_input_file, tsim = False):
+    def _create_gsim_basf_script(self, filename, experiment, run, output_file, input_dst, gsim_input_file, tsim = True):
         """Create BASF script for GSIM simulation - based on mcprod5-e07.basf"""
         with open(filename, 'x') as f:
             if experiment > 30:
@@ -1092,6 +1096,8 @@ def main():
     parser.add_argument("--gen", action="store_true", help="submit generation jobs")
     parser.add_argument("--gen_by_run", action="store_true", help="submit generation jobs (one per run)")
     parser.add_argument("--sim", action="store_true", help="submit simulation jobs")
+    parser.add_argument("--no-tsim", action="store_true",
+                        help="disable Belle I TSIM in --sim jobs (enabled by default)")
     parser.add_argument("--top_dir", type=str, help="parent directory for gen, sim, work")
     parser.add_argument("--model_file", type=str, help="generator model file")
     parser.add_argument("--n", type=int, default=10000, help="total events to generate")
@@ -1112,11 +1118,13 @@ def main():
         parser.error("--gen requires --top_dir and --model_file")
     if args.sim and not args.top_dir:
         parser.error("--sim requires --top_dir")
+    if args.no_tsim and not args.sim:
+        parser.error("--no-tsim requires --sim")
     # Initialize
     if args.skip_exp19 and args.gen_exp_run and args.exp == 19:
         parser.error("--skip_exp19 conflicts with --gen_exp_run --exp 19")
     MCGen = Belle1MCGen(base_dir=args.base_dir, dts=args.dts, exps=args.exps, nevents=args.n, lsf_q=args.queue,
-                        skip_exp19=args.skip_exp19)
+                        skip_exp19=args.skip_exp19, tsim=not args.no_tsim)
     if args.skip_exp19 and not MCGen.selected_runs:
         parser.error("no runs remain after applying --skip_exp19 and selection filters")
     MCGen.dry_run = args.dry_run

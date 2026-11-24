@@ -64,7 +64,8 @@ print(b2.statistics)
 | `--gen_by_run` | 每个有事件的 run 提交一个生成任务。 |
 | `--skip_exp19` | 在分配 `--n` 前排除 exp 19；生成和模拟均跳过它。默认不排除，不会修改已有样本。其他早期 experiment 仍可能需要同样的 32 位依赖。 |
 | `--gen_exp_run --exp E --run R --n_run N` | 为指定 experiment/run 提交一个生成任务，单任务上限 9999。 |
-| `--sim` | 扫描 `top_dir/gen` 下匹配 `e*_r*.dat` 的文件，创建脚本并提交 basf/GSIM 任务。 |
+| `--sim` | 扫描 `top_dir/gen` 下匹配 `e*_r*.dat` 的文件，创建脚本并提交 basf/GSIM 任务；默认启用 TSIM。 |
+| `--no-tsim` | 仅配合 `--sim` 使用；关闭默认启用的 TSIM。启用时加入 Belle I `tsimskin rectrg` 并保存 `trg_all`、`mid_all`、`tsimgdl_all`。触发效率可用性尚未验证。 |
 | `--queue Q` | LSF 队列，默认为 `s`。 |
 | `--dry_run` | 不调用 `bsub`；仍会创建目录、日志、缓存以及 GSIM 脚本。 |
 
@@ -141,5 +142,6 @@ BASF 输入、输出和脚本路径不能包含空白或反斜线；GSIM 参数�
 - 生成阶段提交失败、缺失输入和缓存解析错误可能只写日志，未必使整个程序以非零状态退出。检查各任务日志及实际事件数，不要仅凭提交成功判断产出成功。
 - 在 `cw04` 和 `cb054` 的宿主环境，早期 32 位 basf 缺少 `libncurses.so.5` 和 `libg2c.so.0`；部分 GPFS 文件的 inode 超出 32 位 `stat` 范围。`--sim` 对 exp ≤27 自动将输入暂存到节点 `/tmp` 并用站点 CentOS 7 容器执行 GSIM，成功校验后复制并发布 MDST；需要足够的本地临时空间。不要把 EL9 的 basf2 生成阶段一起放入容器。
 - 此脚本不会自动选择对应 PHOKHARA/VECTORISR 参数、做 Belle 实验室系角度变换，也不会保证 PHOTOS 设置与原样本一致；这些由生成 steering file 和 decay card 决定。
+- TSIM 当前尚未验证适用于正式物理分析：Belle I pilot 曾报告 CDC Z Trigger 初始化错误，但 BASF 返回码为 0。按当前策略，runner 不再仅因这些日志拒绝发布，仍会告警并检查 GSIM 退出码、读回和事件数；退出码为 0 不证明 trigger 模拟或输出表正确。`rectrg` 时间窗也尚未验证，`l4` 在 TSIM 之前运行并可能筛掉事件；计算 trigger 效率前需验证这些问题及触发前分母。
 
 已用本程序生成的提交脚本在 LSF 验证 exp 7/run 6 的 68 个事件和 exp 45/run 32 的 48 个事件，输入和 MDST 均成功读回并一致。其他 experiment、能区及生成器尚未因此得到验证。

@@ -34,6 +34,7 @@ class GsimTests(unittest.TestCase):
         self.mc.queue = "s"
         self.mc.dry_run = True
         self.mc.job_ids = []
+        self.mc.tsim = False
 
     def input(self, relative):
         path = self.gen / relative
@@ -62,11 +63,55 @@ class GsimTests(unittest.TestCase):
             self.assertIn(f"output open {mdst}.partial".encode(), data)
             self.assertIn(f"process_event {self.gen / name}".encode(), data)
             self.assertIn(b"module put_parameter evtcls classification_level\\0\n", data)
+            self.assertNotIn(b"path add_module main tsimskin rectrg\n", data)
             subprocess.run(["bash", "-n", str(wrapper)], check=True)
             submit = self.work / "sim_script" / (str(stem) + "_gsim_submit.sh")
             subprocess.run(["bash", "-n", str(submit)], check=True)
+            self.assertTrue(submit.read_text().rstrip().endswith(" false"))
         with self.assertRaises(FileExistsError):
             self.mc.submit_gsim_jobs()
+
+    def test_tsim_option_adds_modules_and_trigger_tables(self):
+        self.input("e55_r3.dat")
+        self.mc.tsim = True
+        with mock.patch("subprocess.run") as run:
+            self.mc.submit_gsim_jobs()
+            run.assert_not_called()
+        basf = (self.work / "sim_script" / "e55_r3_gsim.basf").read_text()
+        self.assertIn("path add_module main tsimskin rectrg\n", basf)
+        self.assertIn("module put_parameter rectrg Time_window_lo\\-1.0\n", basf)
+        self.assertIn("module put_parameter rectrg Time_window_hi\\1.0\n", basf)
+        for table in ("trg_all", "mid_all", "tsimgdl_all"):
+            self.assertIn(f"table save {table}\n", basf)
+        submit = (self.work / "sim_script" / "e55_r3_gsim_submit.sh").read_text()
+        self.assertTrue(submit.rstrip().endswith(" true"))
+
+    def test_tsim_cli_option_reaches_gsim_submission(self):
+        for option, expected in (([], True), (["--no-tsim"], False)):
+            with self.subTest(option=option):
+                instance = mock.Mock()
+                instance.selected_runs = []
+                argv = ["b1MCGen", "--sim", "--top_dir", str(self.work)] + option
+                with mock.patch.object(sys, "argv", argv), \
+                        mock.patch.object(b1mcgen, "Belle1MCGen", return_value=instance) as constructor:
+                    b1mcgen.main()
+                self.assertEqual(constructor.call_args.kwargs["tsim"], expected)
+                instance.submit_gsim_jobs.assert_called_once()
+
+    def test_no_tsim_requires_simulation_mode(self):
+        with mock.patch.object(sys, "argv", ["b1MCGen", "--no-tsim"]), \
+                mock.patch.object(b1mcgen, "Belle1MCGen") as constructor:
+            with self.assertRaises(SystemExit):
+                b1mcgen.main()
+            constructor.assert_not_called()
+
+    def test_tsim_option_is_not_accepted(self):
+        with mock.patch.object(sys, "argv", ["b1MCGen", "--sim", "--tsim",
+                                             "--top_dir", str(self.work)]), \
+                mock.patch.object(b1mcgen, "Belle1MCGen") as constructor:
+            with self.assertRaises(SystemExit):
+                b1mcgen.main()
+            constructor.assert_not_called()
 
     def test_preexisting_output_prevents_all_script_creation_and_submission(self):
         self.input("e55_r3_j0.dat")
@@ -156,6 +201,32 @@ class GsimTests(unittest.TestCase):
                 gsim_runner.main(args)
         self.assertFalse(output.exists())
         self.assertTrue(Path(str(output) + ".partial").exists())
+
+    def test_tsim_initialization_error_with_zero_exit_warns_and_publishes(self):
+        source = self.input("e55_r3.dat")
+        output = self.work / "tsim_failed.mdst"
+        card = self.work / "gsim.dat"
+        basf = self.work / "gsim.basf"
+        wrapper = self.work / "gsim.sh"
+        for path in (card, basf, wrapper):
+            path.touch()
+        args = ["55", "3", str(source), str(output), str(card), str(basf), str(wrapper),
+                str(self.work / "input.log"), str(self.work / "output.log"), "true"]
+        failure_log = (
+            "ERR : tsimskin:CDC Z Trigger initialization failure\n"
+            "ERR : tsimskin:Tsim !!! initialization failure ... this is fatal\n"
+        )
+        def fake_gsim(*args, **kwargs):
+            Path(str(output) + ".partial").write_bytes(b"partial output")
+            return subprocess.CompletedProcess(args[0], 0, failure_log)
+
+        stderr = io.StringIO()
+        with mock.patch.object(gsim_runner, "read_events", return_value=10), \
+                mock.patch.object(gsim_runner.subprocess, "run", side_effect=fake_gsim), \
+                mock.patch("sys.stderr", stderr):
+            gsim_runner.main(args)
+        self.assertTrue(output.exists())
+        self.assertIn("TSIM initialization errors appeared despite exit code 0", stderr.getvalue())
 
     def test_event_loss_tolerance_and_worker_failure(self):
         source = self.input("e55_r3.dat")

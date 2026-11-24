@@ -24,6 +24,15 @@ def failed_worker(log):
     return bool(re.search(r"event_process terminated[^\n]*status=(?!0(?:\D|$))\d+", log))
 
 
+def failed_tsim_init(log):
+    return bool(re.search(
+        r"tsimskin:.*(?:initialization failure|error in (?:ecl|cdc|gdl))|"
+        r"Tsim !!! initialization failure",
+        log,
+        re.IGNORECASE,
+    ))
+
+
 def read_events(path, log_path, experiment, run):
     commands = f"path add_module main ProcessHeader\ninitialize\nprocess_event {path}\nterminate\n"
     setup = (
@@ -41,10 +50,16 @@ def read_events(path, log_path, experiment, run):
 
 
 def main(args):
-    if len(args) != 9:
-        raise ValueError("Expected exp, run, input, output, card, BASF script, wrapper and two readback logs")
+    if len(args) not in (9, 10):
+        raise ValueError("Expected exp, run, input, output, card, BASF script, wrapper, two readback logs, "
+                         "and optional TSIM flag")
+    tsim = False
+    if len(args) == 10:
+        if args[9].lower() not in ("true", "false"):
+            raise ValueError(f"Invalid TSIM flag: {args[9]}")
+        tsim = args[9].lower() == "true"
     exp, run = int(args[0]), int(args[1])
-    source, output, card, basf_script, wrapper, input_log, output_log = map(Path, args[2:])
+    source, output, card, basf_script, wrapper, input_log, output_log = map(Path, args[2:9])
     partial = Path(str(output) + ".partial")
     os.mkdir(str(output) + ".lock")
     for path in (output, Path(str(output) + ".index"), partial, Path(str(partial) + ".index")):
@@ -85,6 +100,9 @@ def main(args):
         print(result.stdout, end="", flush=True)
         if result.returncode:
             raise RuntimeError(f"GSIM failed (exit {result.returncode})")
+        if tsim and failed_tsim_init(result.stdout):
+            print("WARNING: TSIM initialization errors appeared despite exit code 0; "
+                  "trigger simulation has not been validated", file=sys.stderr, flush=True)
         worker_failed = failed_worker(result.stdout)
         if not local_output.is_file() or local_output.stat().st_size == 0:
             raise RuntimeError("GSIM did not produce a nonempty MDST")
