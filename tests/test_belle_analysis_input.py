@@ -59,6 +59,28 @@ class BelleInputTests(unittest.TestCase):
             tools.setup_IO(Mock(), input_file="*.root")
             self.assertEqual(input_mdst.call_args.kwargs["filename"], "*.root")
 
+    def test_generator_level_matching_is_opt_in_for_belle1_mc(self):
+        for mode in ("sMC", "gMC"):
+            for enabled in (False, True):
+                with self.subTest(mode=mode, enabled=enabled), patch(
+                    "b2biiConversion.convertBelleMdstToBelleIIMdst"
+                ) as convert:
+                    tools = BelleAnalysisBase("belle1", mode)
+                    tools.setup_IO(Mock(), input_file="input.mdst",
+                                   belle1_generator_level_mc_matching=enabled)
+                    self.assertEqual(convert.call_args.kwargs["generatorLevelMCMatching"], enabled)
+
+    def test_generator_level_matching_rejects_invalid_or_late_configuration(self):
+        for version, mode in (("belle1", "data"), ("belle2", "sMC")):
+            with self.subTest(version=version, mode=mode):
+                with self.assertRaises(ValueError):
+                    BelleAnalysisBase(version, mode).setup_IO(
+                        Mock(), belle1_generator_level_mc_matching=True)
+        tools = BelleAnalysisBase("belle1", "sMC")
+        tools.has_initialized_conversion = True
+        with self.assertRaises(RuntimeError):
+            tools.setup_IO(Mock(), belle1_generator_level_mc_matching=True)
+
     def test_deferred_skim_is_opt_in_for_belle1_signal(self):
         for enabled in (False, True):
             with self.subTest(enabled=enabled), patch(
@@ -155,6 +177,7 @@ class BelleInputTests(unittest.TestCase):
             self.assertTrue(options["HadronA"])
             self.assertTrue(options["HadronB"])
             self.assertTrue(options["enableEvtcls"])
+            self.assertFalse(options["generatorLevelMCMatching"])
 
     def test_skim_fields_and_candidate_conditions(self):
         evtcls, evtcls2, hadronic = Mock(), Mock(), Mock()

@@ -358,7 +358,7 @@ class BelleAnalysisBase:
     
     def setup_IO(self, path, input_file=None, output_file=None,
                  preserve_pre_skim_truth=False, belle1_hadron_skim=True,
-                 save_belle1_skim_info=False):
+                 save_belle1_skim_info=False, belle1_generator_level_mc_matching=False):
         """
         Set up input handling for the appropriate Belle experiment
         
@@ -371,6 +371,8 @@ class BelleAnalysisBase:
                 apply_belle1_fix_mdst_skim before reconstruction.
             belle1_hadron_skim: Enable FixMdst HadronA/B selection for Belle I.
             save_belle1_skim_info: Safely extract Belle I evtcls and skim inputs.
+            belle1_generator_level_mc_matching: Match Belle I MC to generator-level
+                particles instead of directly matched simulation particles.
             Belle I trigger summaries are extracted safely after B2BII conversion.
             
         Returns:
@@ -386,6 +388,10 @@ class BelleAnalysisBase:
             raise ValueError("Pre-skim truth requires Belle I signal MC")
         if preserve_pre_skim_truth and self.has_initialized_conversion:
             raise RuntimeError("Pre-skim truth must be configured before input setup")
+        if belle1_generator_level_mc_matching and not (self.is_belle1 and self.is_MC):
+            raise ValueError("Generator-level matching requires Belle I MC")
+        if belle1_generator_level_mc_matching and self.has_initialized_conversion:
+            raise RuntimeError("Generator-level matching must be configured before input setup")
         if (not belle1_hadron_skim or save_belle1_skim_info) and self.has_initialized_conversion:
             raise RuntimeError("Belle I skim settings must be configured before input setup")
             
@@ -414,6 +420,7 @@ class BelleAnalysisBase:
                 enableRecTrg=False,
                 applySkim=not preserve_pre_skim_truth,
                 saveResultExtraInfo=preserve_pre_skim_truth,
+                generatorLevelMCMatching=belle1_generator_level_mc_matching,
                 path=path
             )
 

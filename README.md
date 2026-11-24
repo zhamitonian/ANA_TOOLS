@@ -22,6 +22,15 @@ python3 analysis.py sMC belle1 '/path/to/sample/sim/*.mdst' output.root
 This processes the matched files in one job. Process different physics samples
 separately; Belle II inputs and Belle process URLs retain their existing handling.
 
+For Belle I MC, `setup_IO(..., belle1_generator_level_mc_matching=True)` uses
+generator-level MC matching; the default remains direct matching. Configure it
+before input setup. This affects matching of tracks as well as photons.
+The tagged ISR phiKK steering enables it for Belle I MC and uses the converted
+`gamma:mdst` list for Belle I data and MC; Belle II keeps its existing photon
+list. Compare old and new results on the same input before production: a
+matched photon is not necessarily the ISR photon, and its MC ancestry requires
+separate validation.
+
 ## Belle I trigger summaries
 
 `BelleAnalysisBase` automatically reads the Belle I trigger summary for
