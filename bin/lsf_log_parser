@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
+import json
 import os
 import re
+import shlex
 from collections import defaultdict
+from datetime import datetime
 
 class LSFLogParser:
     def __init__(self):
@@ -20,7 +23,7 @@ class LSFLogParser:
             job_info = {
                 'file' : os.path.basename(log_file_path),
                 'path' : log_file_path,
-                'status' : 'Unknow',
+                'status' : 'Unknown',
                 'job_id' : None,
                 'lsf_queue' : None,
                 'exit_code' : None,
@@ -64,36 +67,40 @@ class LSFLogParser:
 
             return job_info
             
-        except Exception as e:
+        except OSError as e:
             return {
                 'file' : os.path.basename(log_file_path),
                 'path' : log_file_path,
-                'status' : 'error',
+                'status' : 'Error',
                 'error' : str(e)
             }
 
-    def reconstruct_bsub_command(self, job_info):
+    def reconstruct_bsub_command(self, job_info, retry_time=None):
         """
         reconstruct bsub command from log content
         """
-        log_path = job_info['path']
-        bsub_cmd = f"bsub -q {job_info.get('lsf_queue', 's')} -oo {log_path} {job_info.get('submit_command', '')}"
+        log_path = os.path.abspath(job_info['path'])
+        stem, suffix = os.path.splitext(log_path)
+        if retry_time is None:
+            retry_time = datetime.now().strftime('%Y%m%d_%H%M%S')
+        retry_log = shlex.quote(f"{stem}.retry.{retry_time}.%J{suffix}")
+        bsub_cmd = f"bsub -q {job_info.get('lsf_queue', 's')} -o {retry_log} {job_info.get('submit_command', '')}"
         job_info['bsub_command'] = bsub_cmd
 
         return job_info
 
-    def scan_log_dir(self, log_dir):
+    def scan_log_dir(self, log_dir, suffix='.log'):
         """
-        scan log directory, get all log files, recursively
-        and parse them
+        scan and parse files with the specified suffix recursively
         """
 
         for root, dirs, files in os.walk(log_dir):
             for file in files:
-                if file.endswith('.log'):
+                if file.endswith(suffix):
                     log_file_path = os.path.join(root, file)
                     job_info = self.par_log_file(log_file_path) 
-                    job_info = self.reconstruct_bsub_command(job_info)
+                    if job_info['status'] != 'Error':
+                        job_info = self.reconstruct_bsub_command(job_info)
                     self.log_infos.append(job_info)
 
         print(f"Scanned {len(self.log_infos)} log files in {log_dir}")
@@ -217,13 +224,22 @@ def main():
 
     parser  = argparse.ArgumentParser(description="Parse LSF log files and generate summary report")
     parser.add_argument("log_dir", help="Directory containing log files")
-    parser.add_argument("--output", "-o", help="Output file to save detailed results")
+    parser.add_argument("--suffix", default=".log",
+                    help="File name suffix to scan (default: .log; empty string matches all files)")
+    parser.add_argument("--output", "-o", help="Save filtered log results as JSON")
     parser.add_argument("--resubmit", "-r", help="Output shell script file for resubmitting failed jobs")
-    parser.add_argument("--status", choices=['Success', 'Failed', 'Terminated', 'Unknown'], 
+    parser.add_argument("--status", choices=['Success', 'Failed', 'Terminated', 'Unknown', 'Error'],
                     help="Filter by job status")
     parser.add_argument("--exit-code", type=int, nargs='+', help="Filter by one or more exit codes (e.g. --exit-code 1 2 3)")
 
     args = parser.parse_args()
+
+    if args.output and args.resubmit:
+        same_path = os.path.realpath(args.output) == os.path.realpath(args.resubmit)
+        if os.path.exists(args.output) and os.path.exists(args.resubmit):
+            same_path = same_path or os.path.samefile(args.output, args.resubmit)
+        if same_path:
+            parser.error("--output and --resubmit must use different files")
 
     logs_parser = LSFLogParser()
 
@@ -232,7 +248,7 @@ def main():
         return 1
 
     print(f"Scanning log files in: {args.log_dir}")
-    logs_parser.scan_log_dir(args.log_dir)
+    logs_parser.scan_log_dir(args.log_dir, args.suffix)
 
     job_results = logs_parser.log_infos
 
@@ -249,7 +265,49 @@ def main():
     failed_jobs , success_jobs = logs_parser.generate_summary_report(job_results)
     logs_parser.print_detailed_failed_jobs(failed_jobs)
 
+    unreadable_logs = [job for job in job_results if job['status'] == 'Error']
+    if unreadable_logs:
+        print(f"\nUNREADABLE LOG FILES ({len(unreadable_logs)} files):")
+        print("-" * 80)
+        for job in unreadable_logs:
+            print(f"  Path: {job['path']}")
+            print(f"  Read error: {job['error']}")
+            print()
+
     if args.resubmit and failed_jobs:
+        retry_time = datetime.now().strftime('%Y%m%d_%H%M%S')
+        for job in logs_parser.log_infos:
+            if job['status'] != 'Error':
+                logs_parser.reconstruct_bsub_command(job, retry_time)
+
+    if args.output:
+        for job in logs_parser.log_infos:
+            same_path = os.path.realpath(args.output) == os.path.realpath(job['path'])
+            if os.path.exists(args.output) and os.path.exists(job['path']):
+                same_path = same_path or os.path.samefile(args.output, job['path'])
+            if same_path:
+                parser.error("--output must not overwrite an input log")
+        results = [
+            {**job, 'status_source': 'log_read_error' if job['status'] == 'Error' else 'log_content'}
+            for job in job_results
+        ]
+        with open(args.output, 'w', encoding='utf-8') as f:
+            json.dump(results, f, ensure_ascii=False, indent=2)
+            f.write('\n')
+        print(f"\nJSON results saved to: {args.output}")
+
+    if args.resubmit and not failed_jobs:
+        print("\nNo matching failed jobs; no resubmit script was generated.")
+        if os.path.lexists(args.resubmit):
+            print(f"Warning: {args.resubmit} already exists and was not updated; it may be an old script.")
+
+    if args.resubmit and failed_jobs:
+        for job in logs_parser.log_infos:
+            same_path = os.path.realpath(args.resubmit) == os.path.realpath(job['path'])
+            if os.path.exists(args.resubmit) and os.path.exists(job['path']):
+                same_path = same_path or os.path.samefile(args.resubmit, job['path'])
+            if same_path:
+                parser.error("--resubmit must not overwrite an input log")
         # pass a list of exit codes to the save function for annotation/optional filtering
         exit_code_arg_for_save = args.exit_code if args.exit_code is not None else None
         logs_parser.save_failed_job_commands(failed_jobs, args.resubmit, exit_code_arg_for_save)
