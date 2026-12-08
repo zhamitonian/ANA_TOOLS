@@ -22,10 +22,13 @@ python3 analysis.py sMC belle1 '/path/to/sample/sim/*.mdst' output.root
 This processes the matched files in one job. Process different physics samples
 separately; Belle II inputs and Belle process URLs retain their existing handling.
 
-For Belle I MC, `setup_IO(..., belle1_generator_level_mc_matching=True)` uses
-generator-level MC matching; the default remains direct matching. Configure it
-before input setup. This affects matching of tracks as well as photons.
-The tagged ISR phiKK steering enables it for Belle I MC and uses the converted
+For Belle I signal and generic MC, `setup_IO` defaults to generator-level MC
+matching. Pass `belle1_generator_level_mc_matching=False` before input setup
+to use direct matching. Belle I data does not use generator-level matching.
+This affects matching of tracks as well as photons.
+For Belle I signal MC, `belle1_apply_skim=False` defers the FixMdst selection and saves its result; call `apply_belle1_fix_mdst_result` after writing the pre-skim truth ntuple and before reconstruction. The `belle1_hadron_a` and `belle1_hadron_b` options independently control the corresponding FixMdst selections and default to `True`. These replace `preserve_pre_skim_truth`, `belle1_hadron_skim`, and `apply_belle1_fix_mdst_skim`; their callers must be updated.
+
+The existing tagged ISR phiKK steering uses the converted
 `gamma:mdst` list for Belle I data and MC; Belle II keeps its existing photon
 list. Compare old and new results on the same input before production: a
 matched photon is not necessarily the ISR photon, and its MC ancestry requires
@@ -33,73 +36,39 @@ separate validation.
 
 ## Belle I trigger summaries
 
-`BelleAnalysisBase` automatically reads the Belle I trigger summary for
-Belle I input. An analysis must explicitly save `BELLE1_TRIGGER_VARIABLES`
-to include them in its output. This requires the Belle legacy headers in the
-basf2 externals. It does not run TSIM or add trigger effects to an existing
-sample; missing summaries are marked unknown.
+`setup_IO` enables official B2BII trigger summary conversion by default for
+Belle I data and MC. Pass `belle1_enable_rec_trg=False` before input setup to
+disable it. It stores two
+`rectrg_summary_m_finalN` words for experiment <= 27, or three
+`rectrg_summary3_m_finalN` words for later experiments, in `EventExtraInfo`.
+An analysis must explicitly save the desired values in its ntuple. This does
+not run TSIM or apply a trigger selection.
 
-The tagged ISR phiKK steering writes these variables in its reconstructed
-candidate `event` tree, after its offline selections.
+The converter directly dereferences the expected summary table and does not
+decode `MDST_TRG`. It may fail when the summary is missing, including for
+Belle data where trigger information exists only in `MDST_TRG`. It stores
+words as floats, which can lose bits; these values cannot reliably reconstruct
+individual trigger bits. Input, FTDL and timing are not saved.
+The former `BELLE1_TRIGGER_VARIABLES` and `belle1_trigger_*` fields have
+been removed; analyses that import or consume them must be migrated.
 
-* `belle1_trigger_valid` is 1 when the expected summary table has one row,
-  and 0 when it is missing; missing rows are logged and their decision and
-  words are NaN, not trigger failures. Multiple rows are an error.
-* `belle1_trigger_format` is 1 for experiment <= 27 (`RECTRG_SUMMARY`,
-  two final words), otherwise 3 (`RECTRG_SUMMARY3`, three final words).
-* `belle1_trigger_finalN` stores final word N as a float, as in the B2BII
-  conversion. Word 2 is NaN for format 1. Float rounding can lose bits, so
-  these branches must not be used to recover individual trigger bits.
-* `belle1_trigger_any_final` is the diagnostic OR of all available final
-  words, calculated before float conversion (0 or 1), or NaN if the summary
-  is missing. It is not a validated analysis trigger selection.
-
-For example:
-
-```bash
-python3 tagged_ISRphiKK_analysis.py sMC belle1 '/path/to/sample/*.mdst' output.root
-```
-
-For an offline-selected efficiency, count unique event IDs (including
-experiment, run, event and production) from the candidate tree before
-applying a trigger cut, and distinguish missing summaries from failed
-decisions. If IDs are reused across inputs, also retain input provenance.
-The input must also contain events before trigger selection. Validate TSIM
-initialization, timing, relevant trigger bits and prescales before
-interpreting any ratio as a physics efficiency.
+For a trigger efficiency, retain unique event IDs and input provenance and
+use a suitable pre-trigger or independent reference sample. Validate TSIM
+initialization, timing, relevant trigger bits and prescales before interpreting
+any ratio as a physics efficiency.
 
 ## Belle I skim information
 
-The tagged ISR phiKK steering runs FixMdst with `HadronA=False` and
-`HadronB=False`, retaining its other configured corrections and selections.
-For signal MC, the remaining FixMdst selection is still deferred until after
-the truth ntuple. Other users of `BelleAnalysisBase` retain the original
-HadronA/B defaults.
+`BelleAnalysisBase` enables the official B2BII EVTCLS conversion for Belle I.
+It writes `evtcls_flag0–19` except 14 and 16 and
+`evtcls_hadronic_flag0–5` to `EventExtraInfo`; analyses must explicitly
+request the values to save them in an ntuple. The converter directly accesses
+the first row of each EVTCLS table and may fail if a table is missing.
 
-The steering saves these variables in the reconstructed `event` tree:
-
-* `belle1_evtcls_valid` and `belle1_hadronic_valid` indicate whether the
-  corresponding input table is present. A missing table is logged and its
-  fields and dependent candidates are NaN; multiple rows are an error.
-* `evtcls_flag4` and `evtcls_hadronic_flag1`, `evtcls_hadronic_flag2`,
-  `evtcls_hadronic_flag10` preserve the inputs needed to study tau and
-  hadronic skim conditions.
-* `belle1_hadron_bj_candidate` is
-  `evtcls_hadronic_flag2 > 0 or evtcls_hadronic_flag10 == 10`, following
-  the Belle `HadronSkim` source.
-* `belle1_tau_nonhadron_b_candidate` is
-  `evtcls_flag4 != 0 and evtcls_hadronic_flag2 < 10`, following the
-  `tau_skimA` module's output condition.
-
-These are reconstructed **candidate conditions**, not independently verified
-official dataset membership: upstream selection, production configuration and
-catalogue aliases must also match. In particular, the full `tau_skimAorB`
-definition has not been established for all datasets. Do not treat unknown
-values as failures or apply the candidate union as an official MC skim until
-the definitions have been validated for the data being used. The two skim
-datasets can overlap and should not be combined by simply adding event counts.
-
-When `save_belle1_skim_info=True`, `BelleAnalysisBase` safely extracts evtcls
-fields instead of enabling the built-in converter's unchecked table access.
-The standard converted field names remain available, with additional flag 10.
+The former `save_belle1_skim_info` option, `BELLE1_SKIM_VARIABLES` list,
+validity fields, candidate fields and `evtcls_hadronic_flag10` have been
+removed. Existing steering scripts that import the list or use that option
+must be migrated before they can run; the phiKK steering and its downstream
+processor have not yet been migrated. Previously produced files are unchanged.
+The official fields are classification inputs, not verified skim membership.
 
