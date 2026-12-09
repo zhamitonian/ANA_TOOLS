@@ -6,9 +6,9 @@
 # Handles differences between Belle I and Belle II
 ###################################################
 
-## version 3.3.0
+## version 3.3.1
 ## author: wangz
-## date: 2026-12-08
+## date: 2026-12-09
 
 
 import basf2 as b2
@@ -235,7 +235,7 @@ class BelleAnalysisBase:
                 particles instead of directly matched simulation particles. None
                 defaults to True for Belle I MC and False for Belle I data.
             belle1_enable_rec_trg: Enable the official B2BII summary conversion;
-                None defaults to True for Belle I. Inputs must contain the
+                None defaults to False. Inputs must contain the
                 expected summary table in every event.
             
         Returns:
@@ -271,7 +271,7 @@ class BelleAnalysisBase:
             if belle1_generator_level_mc_matching is None:
                 belle1_generator_level_mc_matching = self.is_MC
             if belle1_enable_rec_trg is None:
-                belle1_enable_rec_trg = True
+                belle1_enable_rec_trg = False
             if (isinstance(input_file, str)
                     and not input_file.startswith(("http://", "https://"))
                     and glob.has_magic(input_file)):
@@ -524,5 +524,9 @@ v3.3.0
 - use official B2BII trigger and EVTCLS conversion for Belle I
 - enable RecTrg and Belle I MC generator-level matching by default
 - align Belle I skim options with B2BII and rename the deferred FixMdst result filter
+
+v3.3.1
+- 2026-12-09
+- disable Belle I RecTrg conversion by default
 
 """

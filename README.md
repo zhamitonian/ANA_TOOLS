@@ -36,13 +36,14 @@ separate validation.
 
 ## Belle I trigger summaries
 
-`setup_IO` enables official B2BII trigger summary conversion by default for
-Belle I data and MC. Pass `belle1_enable_rec_trg=False` before input setup to
-disable it. It stores two
-`rectrg_summary_m_finalN` words for experiment <= 27, or three
+`setup_IO` disables official B2BII trigger summary conversion by default for
+Belle I data and MC. Pass `belle1_enable_rec_trg=True` before input setup to
+enable it only when the expected summary table is present in every event. It
+stores two `rectrg_summary_m_finalN` words for experiment <= 27, or three
 `rectrg_summary3_m_finalN` words for later experiments, in `EventExtraInfo`.
-An analysis must explicitly save the desired values in its ntuple. This does
-not run TSIM or apply a trigger selection.
+An analysis must explicitly save the desired values in its ntuple. When the
+conversion is disabled, these fields are not populated. This does not run TSIM
+or apply a trigger selection.
 
 The converter directly dereferences the expected summary table and does not
 decode `MDST_TRG`. It may fail when the summary is missing, including for
@@ -68,7 +69,7 @@ the first row of each EVTCLS table and may fail if a table is missing.
 The former `save_belle1_skim_info` option, `BELLE1_SKIM_VARIABLES` list,
 validity fields, candidate fields and `evtcls_hadronic_flag10` have been
 removed. Existing steering scripts that import the list or use that option
-must be migrated before they can run; the phiKK steering and its downstream
-processor have not yet been migrated. Previously produced files are unchanged.
+must be migrated before they can run; the phiKK steering has been migrated,
+but its downstream processor has not. Previously produced files are unchanged.
 The official fields are classification inputs, not verified skim membership.
 

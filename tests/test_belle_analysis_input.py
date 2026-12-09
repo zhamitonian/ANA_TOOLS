@@ -129,7 +129,7 @@ class BelleInputTests(unittest.TestCase):
                             _RequireFixMdstResult().event()
                         fatal.assert_called_once()
 
-    def test_official_trigger_conversion_defaults_on_for_belle1(self):
+    def test_official_trigger_conversion_defaults_off_for_belle1(self):
         for mode in ("data", "sMC", "gMC"):
             for enabled in (None, False, True):
                 with self.subTest(mode=mode, enabled=enabled), patch(
@@ -139,7 +139,7 @@ class BelleInputTests(unittest.TestCase):
                     warning.reset_mock()
                     path = Mock()
                     tools.setup_IO(path, input_file="input.mdst", belle1_enable_rec_trg=enabled)
-                    expected = True if enabled is None else enabled
+                    expected = False if enabled is None else enabled
                     self.assertEqual(convert.call_args.kwargs["enableRecTrg"], expected)
                     path.add_module.assert_not_called()
                     trigger_warnings = [call for call in warning.call_args_list
