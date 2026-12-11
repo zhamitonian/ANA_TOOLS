@@ -11,6 +11,45 @@ from datetime import datetime
 class LSFLogParser:
     def __init__(self):
         self.log_infos = []
+        self.input_paths = []
+
+    @staticmethod
+    def original_log_path(path):
+        stem, suffix = os.path.splitext(path)
+        stem = re.sub(r'(?:\.retry\.\d{8}_\d{6}\.(?:\d+|%J))+$', '', stem)
+        return stem + suffix
+
+    def read_attempt_header(self, path):
+        info = {'path': path, 'submitted_at': None, 'job_id': None}
+        try:
+            with open(path, encoding='utf-8', errors='replace') as log:
+                lines = []
+                for index, line in enumerate(log):
+                    if index >= 64 or line.startswith('The output (if any) follows:'):
+                        break
+                    lines.append(line)
+            header = ''.join(lines)
+        except OSError as error:
+            info['error'] = str(error)
+            return info
+        match = re.search(r'was submitted .*? at ([^\n]+)', header)
+        if match:
+            try:
+                info['submitted_at'] = datetime.strptime(
+                    match.group(1).strip(), '%a %b %d %H:%M:%S %Y')
+            except ValueError:
+                print(f"Warning: Invalid LSF submission time in {path}: {match.group(1)}")
+        if info['submitted_at'] is None:
+            times = re.findall(r'\.retry\.(\d{8}_\d{6})\.(?:\d+|%J)', os.path.basename(path))
+            if times:
+                try:
+                    info['submitted_at'] = datetime.strptime(times[-1], '%Y%m%d_%H%M%S')
+                except ValueError:
+                    print(f"Warning: Invalid retry timestamp in {path}")
+        match = re.search(r'Job (\d+):', header)
+        if match:
+            info['job_id'] = int(match.group(1))
+        return info
 
     def par_log_file(self, log_file_path):
         """
@@ -80,30 +119,83 @@ class LSFLogParser:
         reconstruct bsub command from log content
         """
         log_path = os.path.abspath(job_info['path'])
-        stem, suffix = os.path.splitext(log_path)
+        stem, suffix = os.path.splitext(self.original_log_path(log_path))
         if retry_time is None:
             retry_time = datetime.now().strftime('%Y%m%d_%H%M%S')
         retry_log = shlex.quote(f"{stem}.retry.{retry_time}.%J{suffix}")
-        bsub_cmd = f"bsub -q {job_info.get('lsf_queue', 's')} -o {retry_log} {job_info.get('submit_command', '')}"
+        if not job_info.get('submit_command'):
+            print(f"Warning: No submission command in {job_info['path']}; cannot resubmit.")
+            job_info['bsub_command'] = None
+            return job_info
+        bsub_cmd = f"bsub -q {job_info.get('lsf_queue') or 's'} -o {retry_log} {job_info['submit_command']}"
         job_info['bsub_command'] = bsub_cmd
 
         return job_info
 
-    def scan_log_dir(self, log_dir, suffix='.log'):
+    def scan_log_dir(self, log_dir, suffix='.log', all_attempts=False):
         """
         scan and parse files with the specified suffix recursively
         """
-
+        self.log_infos = []
+        self.input_paths = []
+        groups = defaultdict(list)
         for root, dirs, files in os.walk(log_dir):
-            for file in files:
+            dirs.sort()
+            for file in sorted(files):
                 if file.endswith(suffix):
                     log_file_path = os.path.join(root, file)
-                    job_info = self.par_log_file(log_file_path) 
-                    if job_info['status'] != 'Error':
-                        job_info = self.reconstruct_bsub_command(job_info)
-                    self.log_infos.append(job_info)
+                    self.input_paths.append(log_file_path)
+                    groups[self.original_log_path(log_file_path)].append(log_file_path)
 
-        print(f"Scanned {len(self.log_infos)} log files in {log_dir}")
+        print(f"Scanned {len(self.input_paths)} log files in {log_dir}")
+        if not all_attempts:
+            print(f"Logical jobs: {len(groups)}")
+            print(f"Superseded attempts: {len(self.input_paths) - len(groups)}")
+        for paths in groups.values():
+            if all_attempts or len(paths) == 1:
+                selected = paths
+                metadata = None
+            else:
+                attempts = [self.read_attempt_header(path) for path in paths]
+                incomplete = [attempt for attempt in attempts
+                              if attempt.get('error') or attempt['submitted_at'] is None]
+                if incomplete:
+                    problem = incomplete[0]
+                    error = problem.get('error') or 'Missing submission time'
+                    self.log_infos.append({
+                        'file': os.path.basename(problem['path']),
+                        'path': problem['path'], 'status': 'Error',
+                        'error': f"Cannot determine latest attempt: {error}",
+                        'status_source': 'attempt_selection_error',
+                        'attempt_count': len(paths), 'attempt_paths': paths,
+                    })
+                    print(f"Warning: Cannot determine latest attempt for {paths}: {error}")
+                    continue
+                latest_time = max(attempt['submitted_at'] for attempt in attempts)
+                candidates = [attempt for attempt in attempts
+                              if attempt['submitted_at'] == latest_time]
+                if len(candidates) > 1 and (
+                        any(attempt['job_id'] is None for attempt in candidates)
+                        or len({attempt['job_id'] for attempt in candidates}) != len(candidates)):
+                    self.log_infos.append({
+                        'file': os.path.basename(paths[0]), 'path': paths[0],
+                        'status': 'Error', 'error': 'Ambiguous submission time and job ID',
+                        'status_source': 'attempt_selection_error',
+                        'attempt_count': len(paths), 'attempt_paths': paths,
+                    })
+                    print(f"Warning: Ambiguous latest attempt for {paths}")
+                    continue
+                metadata = max(candidates, key=lambda attempt: attempt['job_id'] or 0)
+                selected = [metadata['path']]
+            for log_file_path in selected:
+                job_info = self.par_log_file(log_file_path)
+                job_info['attempt_count'] = len(paths)
+                job_info['attempt_paths'] = paths
+                if metadata:
+                    job_info['submitted_at'] = metadata['submitted_at'].isoformat()
+                if job_info['status'] != 'Error':
+                    job_info = self.reconstruct_bsub_command(job_info)
+                self.log_infos.append(job_info)
 
     def generate_summary_report(self, job_results=None):
         """
@@ -186,15 +278,9 @@ class LSFLogParser:
                 # Convert to set for faster membership testing
                 exit_codes = set(exit_code_filter)
                 failed_jobs = [job for job in failed_jobs if job.get('exit_code') in exit_codes]
-                if not failed_jobs:
-                    print(f"No jobs found with exit codes {sorted(exit_codes)}")
-                    return
             else:
                 # Backward compatibility for single exit code
                 failed_jobs = [job for job in failed_jobs if job.get('exit_code') == exit_code_filter]
-                if not failed_jobs:
-                    print(f"No jobs found with exit code {exit_code_filter}")
-                    return
 
         bsub_commands = []
         with open(output_file, 'w') as f:
@@ -218,6 +304,8 @@ class LSFLogParser:
                 for cmd in bsub_commands:
                     f.write(cmd + "\n")
                 f.write("\n")
+            else:
+                f.write("# No matching resubmittable failed jobs.\n")
 
 def main():
     import argparse
@@ -231,6 +319,8 @@ def main():
     parser.add_argument("--status", choices=['Success', 'Failed', 'Terminated', 'Unknown', 'Error'],
                     help="Filter by job status")
     parser.add_argument("--exit-code", type=int, nargs='+', help="Filter by one or more exit codes (e.g. --exit-code 1 2 3)")
+    parser.add_argument("--all-attempts", action="store_true",
+                    help="Report every log separately, including superseded attempts")
 
     args = parser.parse_args()
 
@@ -248,7 +338,7 @@ def main():
         return 1
 
     print(f"Scanning log files in: {args.log_dir}")
-    logs_parser.scan_log_dir(args.log_dir, args.suffix)
+    logs_parser.scan_log_dir(args.log_dir, args.suffix, args.all_attempts)
 
     job_results = logs_parser.log_infos
 
@@ -281,14 +371,15 @@ def main():
                 logs_parser.reconstruct_bsub_command(job, retry_time)
 
     if args.output:
-        for job in logs_parser.log_infos:
-            same_path = os.path.realpath(args.output) == os.path.realpath(job['path'])
-            if os.path.exists(args.output) and os.path.exists(job['path']):
-                same_path = same_path or os.path.samefile(args.output, job['path'])
+        for path in logs_parser.input_paths:
+            same_path = os.path.realpath(args.output) == os.path.realpath(path)
+            if os.path.exists(args.output) and os.path.exists(path):
+                same_path = same_path or os.path.samefile(args.output, path)
             if same_path:
                 parser.error("--output must not overwrite an input log")
         results = [
-            {**job, 'status_source': 'log_read_error' if job['status'] == 'Error' else 'log_content'}
+            {**job, 'status_source': job.get('status_source',
+                'log_read_error' if job['status'] == 'Error' else 'log_content')}
             for job in job_results
         ]
         with open(args.output, 'w', encoding='utf-8') as f:
@@ -296,16 +387,11 @@ def main():
             f.write('\n')
         print(f"\nJSON results saved to: {args.output}")
 
-    if args.resubmit and not failed_jobs:
-        print("\nNo matching failed jobs; no resubmit script was generated.")
-        if os.path.lexists(args.resubmit):
-            print(f"Warning: {args.resubmit} already exists and was not updated; it may be an old script.")
-
-    if args.resubmit and failed_jobs:
-        for job in logs_parser.log_infos:
-            same_path = os.path.realpath(args.resubmit) == os.path.realpath(job['path'])
-            if os.path.exists(args.resubmit) and os.path.exists(job['path']):
-                same_path = same_path or os.path.samefile(args.resubmit, job['path'])
+    if args.resubmit:
+        for path in logs_parser.input_paths:
+            same_path = os.path.realpath(args.resubmit) == os.path.realpath(path)
+            if os.path.exists(args.resubmit) and os.path.exists(path):
+                same_path = same_path or os.path.samefile(args.resubmit, path)
             if same_path:
                 parser.error("--resubmit must not overwrite an input log")
         # pass a list of exit codes to the save function for annotation/optional filtering

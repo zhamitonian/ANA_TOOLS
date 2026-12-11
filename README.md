@@ -8,6 +8,25 @@ A collection of utility classes for Belle and Belle II analyses.
 pip install -e .
 ```
 
+## LSF log retries
+
+`lsf_log_parser log/ --resubmit resubmit.sh --output status.json` groups logs
+by directory and original filename, stripping trailing
+`.retry.YYYYMMDD_HHMMSS.JOBID` segments. By default only the latest submission
+is fully parsed, before status or exit-code filters are applied. Submission
+times come from LSF headers, with retry filename timestamps as a fallback and
+job IDs breaking equal-time ties. Modification and completion times are not used.
+
+Use `--all-attempts` for the previous per-log reporting behavior. Reports show
+scanned log, logical job and superseded attempt counts; JSON records include
+`attempt_count` and `attempt_paths`. Ambiguous or unreadable attempt ordering
+is reported as `Error`, not replaced by an older result. A latest incomplete
+log remains `Unknown` and is not automatically resubmitted.
+
+Retry commands use the original filename without stacking retry suffixes.
+When no matching jobs can be resubmitted, the requested script is replaced
+with a comment-only script so stale commands cannot be accidentally reused.
+
 ## Belle I input patterns
 
 `BelleAnalysisBase.setup_IO` accepts a quoted local glob pattern for Belle I
