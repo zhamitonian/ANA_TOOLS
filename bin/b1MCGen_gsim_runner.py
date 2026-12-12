@@ -33,6 +33,17 @@ def failed_tsim_init(log):
     ))
 
 
+def verify_tsim_modules(log, experiment):
+    missing = re.search(r"^.*module not found.*$", log, re.IGNORECASE | re.MULTILINE)
+    if missing:
+        raise RuntimeError(f"BASF module loading failed: {missing.group(0).strip()}")
+    trigger_module = "tsim" if experiment <= 27 else "tsimskin"
+    for module in (trigger_module, "rectrg"):
+        stats = re.search(rf"^\s*{module}\s*\|[^|\n]*\|\s*(\d+)\b", log, re.MULTILINE)
+        if not stats or int(stats.group(1)) == 0:
+            raise RuntimeError(f"BASF execution statistics do not show {module} processing events")
+
+
 def read_events(path, log_path, experiment, run):
     commands = f"path add_module main ProcessHeader\ninitialize\nprocess_event {path}\nterminate\n"
     setup = (
@@ -59,6 +70,8 @@ def main(args):
             raise ValueError(f"Invalid TSIM flag: {args[9]}")
         tsim = args[9].lower() == "true"
     exp, run = int(args[0]), int(args[1])
+    if tsim and exp <= 27:
+        raise ValueError("Legacy TSIM for exp <= 27 is not validated; refusing to publish trigger output")
     source, output, card, basf_script, wrapper, input_log, output_log = map(Path, args[2:9])
     partial = Path(str(output) + ".partial")
     os.mkdir(str(output) + ".lock")
@@ -100,6 +113,8 @@ def main(args):
         print(result.stdout, end="", flush=True)
         if result.returncode:
             raise RuntimeError(f"GSIM failed (exit {result.returncode})")
+        if tsim:
+            verify_tsim_modules(result.stdout, exp)
         if tsim and failed_tsim_init(result.stdout):
             print("WARNING: TSIM initialization errors appeared despite exit code 0; "
                   "trigger simulation has not been validated", file=sys.stderr, flush=True)

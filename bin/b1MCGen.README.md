@@ -2,7 +2,7 @@
 
 `b1MCGen` 是 [b1MCGen.py](b1MCGen.py) 的命令行入口，管理 Belle MC 的生成和 GSIM 重建任务。它本身不定义物理过程：生成器、decay card、束流条件和输出格式由 `--model_file` 指定的 basf2 steering file 决定。使用 BelleMCOutput 输出生成级 Belle 文件，再使用 basf/Geant3 模拟，才能得到 Belle 探测器模拟的 MDST；B2BII 转换本身不是探测器模拟。参见 [Belle II 官方文档](https://software.belle2.org/development/sphinx/b2bii/doc/BelleDataMC.html#generating-mc-sample)。
 
-**当前版本不建议直接用于生产。** GSIM 任务间随机数独立性尚未验证；`--dry_run` 仍会创建文件。
+GSIM 使用固定的 `RNDM 9876 54321` 默认约定；任务间随机数独立性尚未验证。`--dry_run` 仍会创建文件。
 
 ## A. 依赖和输入
 
@@ -19,7 +19,7 @@
 
 ### A-1. 将 Belle II steering file 改成 Belle I 生成脚本
 
-以 [exp 55/run 3 的 `generate.py`](/gpfs/group/belle2/users2022/wangz/SignalMC_belle1_new/pilot_jpsi_phiKK_e55_r3_1000/generate.py) 为例：**保留生成过程，替换束流条件和输出，把探测器模拟移到下一阶段。**
+以先前 exp 55/run 3 的 pilot 为例：**保留生成过程，替换束流条件和输出，把探测器模拟移到下一阶段。** pilot 目录已删除，下面保留参数化示例。
 
 | 原 Belle II 脚本 | Belle I 脚本怎么改 |
 | --- | --- |
@@ -65,7 +65,7 @@ print(b2.statistics)
 | `--skip_exp19` | 在分配 `--n` 前排除 exp 19；生成和模拟均跳过它。默认不排除，不会修改已有样本。其他早期 experiment 仍可能需要同样的 32 位依赖。 |
 | `--gen_exp_run --exp E --run R --n_run N` | 为指定 experiment/run 提交一个生成任务，单任务上限 9999。 |
 | `--sim` | 扫描 `top_dir/gen` 下匹配 `e*_r*.dat` 的文件，创建脚本并提交 basf/GSIM 任务；默认启用 TSIM。 |
-| `--no-tsim` | 仅配合 `--sim` 使用；关闭默认启用的 TSIM。启用时加入 Belle I `tsimskin rectrg` 并保存 `trg_all`、`mid_all`、`tsimgdl_all`。触发效率可用性尚未验证。 |
+| `--no-tsim` | 仅配合 `--sim` 使用；关闭默认启用的 TSIM。启用时 exp > 27 使用 `tsimskin rectrg` 并保存 `trg_all`、`mid_all`、`tsimgdl_all`；模块缺失或执行统计中没有处理事件时拒绝发布。exp ≤ 27 的旧版 `tsim` 尚未验证：TOF 输出硬编码，且未转发 run 初始化，因此启用 TSIM 时拒绝提交这些实验；`--no-tsim` 仍可用于无 trigger 模拟。晚期初始化警告仍保留原有处理方式；触发时间窗和效率可用性尚未验证。 |
 | `--queue Q` | LSF 队列，默认为 `s`。 |
 | `--dry_run` | 不调用 `bsub`；仍会创建目录、日志、缓存以及 GSIM 脚本。 |
 
@@ -137,7 +137,7 @@ BASF 输入、输出和脚本路径不能包含空白或反斜线；GSIM 参数�
 
 ## C. 使用限制
 
-- GSIM 输入中的 `RNDM` 卡仍固定；GSIM 每个事件会从 BASF RANECU 获取种子，不能仅通过改变此卡保证任务随机数独立。不同任务的随机数独立性尚未验证，不能用于正式生产。
+- GSIM 输入中的 `RNDM 9876 54321` 卡采用固定默认约定；GSIM 每个事件会从 BASF RANECU 获取种子，不能仅通过改变此卡保证任务随机数独立。不同任务的随机数独立性尚未验证；此前测试中曾观察到不同任务具有相同初始状态。
 - 合并 run 模式把每个任务的事件按其最小 run 生成，而不是逐 run 使用束流条件。`--gen_by_run` 仍按 run 提交，不会自动拆分超过 9999 事件的 run。
 - 生成阶段提交失败、缺失输入和缓存解析错误可能只写日志，未必使整个程序以非零状态退出。检查各任务日志及实际事件数，不要仅凭提交成功判断产出成功。
 - 在 `cw04` 和 `cb054` 的宿主环境，早期 32 位 basf 缺少 `libncurses.so.5` 和 `libg2c.so.0`；部分 GPFS 文件的 inode 超出 32 位 `stat` 范围。`--sim` 对 exp ≤27 自动将输入暂存到节点 `/tmp` 并用站点 CentOS 7 容器执行 GSIM，成功校验后复制并发布 MDST；需要足够的本地临时空间。不要把 EL9 的 basf2 生成阶段一起放入容器。

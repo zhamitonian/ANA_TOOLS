@@ -797,7 +797,7 @@ class Belle1MCGen:
             return 0
             
         logger.info(f"Found {len(input_files)} potential input files for GSIM.")
-        logger.warning("GSIM random seeds have not been verified to be independent between jobs; do not use for production.")
+        logger.info("GSIM uses the default RNDM 9876 54321 convention; job random streams have not been verified to be independent.")
 
         # Create a quick lookup map for run data
         run_map = {(r.experiment, r.run): r for r in self.selected_runs}
@@ -820,6 +820,12 @@ class Belle1MCGen:
             if not run_data:
                 logger.warning(f"No run database entry found for exp {experiment}, run {run_number}. Skipping file {filename}.")
                 continue
+
+            if self.tsim and experiment <= 27:
+                raise ValueError(
+                    f"TSIM for exp {experiment} is not validated: the legacy tsim module "
+                    "does not provide a reliable TOF trigger; use --no-tsim or wait for a validated setup"
+                )
 
             stem = os.path.splitext(os.path.relpath(dst_path, gen_dir))[0]
             output_mdst_file = os.path.abspath(os.path.join(sim_dir, stem + ".mdst"))
@@ -939,6 +945,8 @@ class Belle1MCGen:
 
     def _create_gsim_basf_script(self, filename, experiment, run, output_file, input_dst, gsim_input_file, tsim = True):
         """Create BASF script for GSIM simulation - based on mcprod5-e07.basf"""
+        if tsim and experiment <= 27:
+            raise ValueError("Legacy TSIM for exp <= 27 is not validated")
         with open(filename, 'x') as f:
             if experiment > 30:
                 f.write("path add_module main ProcessHeader\n")
